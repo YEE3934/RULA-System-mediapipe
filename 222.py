@@ -7,9 +7,8 @@ def _show_native_import_diagnostic(module_name, err):
     from importlib import metadata
     import platform
     import sys
-    st.set_page_config(page_title="RULA v6｜環境相容性檢查", layout="centered")
+    st.set_page_config(page_title="RULA｜環境相容性檢查", layout="centered")
     st.error(f"環境初始化失敗：無法載入 {module_name}，RULA 分析尚未開始。")
-    st.info("請複製下方完整錯誤文字，這一行才能確認是缺少系統函式庫，還是 NumPy／OpenCV 版本衝突。")
     st.code(f"{type(err).__name__}: {err}", language="text")
     installed = {}
     for dist in ("mediapipe", "numpy", "opencv-python", "opencv-python-headless",
@@ -20,7 +19,6 @@ def _show_native_import_diagnostic(module_name, err):
             installed[dist] = "未安裝"
     st.write("Python：", sys.version.split()[0], "；作業系統：", platform.system())
     st.json(installed, expanded=False)
-    st.warning("這是套件環境錯誤，與上傳影片、手部模型檔或 RULA 評分本身無關。")
     st.stop()
 
 try:
@@ -36,7 +34,6 @@ except Exception as exc:
 if not hasattr(mp, 'solutions') or not hasattr(mp.solutions, 'pose'):
     st.set_page_config(page_title='RULA｜MediaPipe 版本不相容', layout='centered')
     st.error('目前安裝的 MediaPipe 已不支援 mp.solutions.pose。')
-    st.info('請使用本專案 requirements.txt（mediapipe==0.10.21，建議 Python 3.11），不要直接升級到 0.10.30 以上；或另行將完整專案遷移至 Tasks Pose API。')
     st.stop()
 import math
 import numpy as np
@@ -106,10 +103,8 @@ RULA_TABLE_C_ROWS = [
 TABLE_A = {1: {1: {1: {1: 1, 2: 2}, 2: {1: 2, 2: 2}, 3: {1: 2, 2: 3}, 4: {1: 3, 2: 3}}, 2: {1: {1: 2, 2: 2}, 2: {1: 2, 2: 2}, 3: {1: 3, 2: 3}, 4: {1: 3, 2: 3}}, 3: {1: {1: 2, 2: 3}, 2: {1: 3, 2: 3}, 3: {1: 3, 2: 3}, 4: {1: 4, 2: 4}}}, 2: {1: {1: {1: 2, 2: 3}, 2: {1: 3, 2: 3}, 3: {1: 3, 2: 4}, 4: {1: 4, 2: 4}}, 2: {1: {1: 3, 2: 3}, 2: {1: 3, 2: 3}, 3: {1: 3, 2: 4}, 4: {1: 4, 2: 4}}, 3: {1: {1: 3, 2: 4}, 2: {1: 4, 2: 4}, 3: {1: 4, 2: 4}, 4: {1: 5, 2: 5}}}, 3: {1: {1: {1: 3, 2: 3}, 2: {1: 4, 2: 4}, 3: {1: 4, 2: 4}, 4: {1: 5, 2: 5}}, 2: {1: {1: 3, 2: 4}, 2: {1: 4, 2: 4}, 3: {1: 4, 2: 4}, 4: {1: 5, 2: 5}}, 3: {1: {1: 4, 2: 4}, 2: {1: 4, 2: 4}, 3: {1: 4, 2: 5}, 4: {1: 5, 2: 5}}}, 4: {1: {1: {1: 4, 2: 4}, 2: {1: 4, 2: 4}, 3: {1: 4, 2: 5}, 4: {1: 5, 2: 5}}, 2: {1: {1: 4, 2: 4}, 2: {1: 4, 2: 4}, 3: {1: 4, 2: 5}, 4: {1: 5, 2: 5}}, 3: {1: {1: 4, 2: 4}, 2: {1: 4, 2: 5}, 3: {1: 5, 2: 5}, 4: {1: 6, 2: 6}}}, 5: {1: {1: {1: 5, 2: 5}, 2: {1: 5, 2: 5}, 3: {1: 5, 2: 6}, 4: {1: 6, 2: 7}}, 2: {1: {1: 5, 2: 6}, 2: {1: 6, 2: 6}, 3: {1: 6, 2: 6}, 4: {1: 7, 2: 7}}, 3: {1: {1: 6, 2: 6}, 2: {1: 6, 2: 7}, 3: {1: 7, 2: 7}, 4: {1: 7, 2: 8}}}, 6: {1: {1: {1: 7, 2: 7}, 2: {1: 7, 2: 7}, 3: {1: 7, 2: 8}, 4: {1: 8, 2: 9}}, 2: {1: {1: 8, 2: 8}, 2: {1: 8, 2: 8}, 3: {1: 8, 2: 9}, 4: {1: 9, 2: 9}}, 3: {1: {1: 9, 2: 9}, 2: {1: 9, 2: 9}, 3: {1: 9, 2: 9}, 4: {1: 9, 2: 9}}}}
 TABLE_B = {1: {1: {1: 1, 2: 3}, 2: {1: 2, 2: 3}, 3: {1: 3, 2: 4}, 4: {1: 5, 2: 5}, 5: {1: 6, 2: 6}, 6: {1: 7, 2: 7}}, 2: {1: {1: 2, 2: 3}, 2: {1: 2, 2: 3}, 3: {1: 4, 2: 5}, 4: {1: 5, 2: 5}, 5: {1: 6, 2: 7}, 6: {1: 7, 2: 7}}, 3: {1: {1: 3, 2: 3}, 2: {1: 3, 2: 4}, 3: {1: 4, 2: 5}, 4: {1: 5, 2: 6}, 5: {1: 6, 2: 7}, 6: {1: 7, 2: 7}}, 4: {1: {1: 5, 2: 5}, 2: {1: 5, 2: 6}, 3: {1: 6, 2: 7}, 4: {1: 7, 2: 7}, 5: {1: 7, 2: 7}, 6: {1: 8, 2: 8}}, 5: {1: {1: 7, 2: 7}, 2: {1: 7, 2: 7}, 3: {1: 7, 2: 8}, 4: {1: 8, 2: 8}, 5: {1: 8, 2: 8}, 6: {1: 8, 2: 8}}, 6: {1: {1: 8, 2: 8}, 2: {1: 8, 2: 8}, 3: {1: 8, 2: 8}, 4: {1: 8, 2: 9}, 5: {1: 9, 2: 9}, 6: {1: 9, 2: 9}}}
 TABLE_C = [[1, 2, 3, 3, 4, 5, 5, 5, 5], [2, 2, 3, 4, 4, 5, 5, 5, 5], [3, 3, 3, 4, 4, 5, 6, 6, 6], [3, 3, 3, 4, 5, 6, 6, 6, 6], [4, 4, 4, 5, 6, 7, 7, 7, 7], [4, 4, 5, 6, 6, 7, 7, 7, 7], [5, 5, 6, 6, 7, 7, 7, 7, 7], [5, 5, 6, 7, 7, 7, 7, 7, 7], [5, 5, 6, 7, 7, 7, 7, 7, 7]]
-# 注意，Table A/B 的部分數值和個別後來改編的 Excel 工作表可能不同；
-# 本系統採用固定的論文原始表及獨立工作表做可重現的對照，不隨套件版本改變。
 
-# ===== v10.1: 影像內嵌顯示（保留原始比例、不依賴 /media） =====
+# ===== v10.1: 影像內嵌顯示 =====
 def v10_image_html(image_data, caption="", encoded=False, max_width="100%"):
     """Data-URI JPEG image with natural aspect ratio; unlike fixed-height iframe, never crops bottom."""
     import html as html_lib
@@ -149,7 +144,7 @@ def v10_thumbnail_b64(image_b64, max_width=400):
 
 
 
-# ==================== 【自動中文字型載入器】 ====================
+# 【中文字型】 
 @st.cache_resource
 def ensure_chinese_font():
     candidates = [
@@ -205,7 +200,6 @@ def put_chinese_text(img, text, position, color, size=18):
     draw.text((x, y), text, fill=(color[2], color[1], color[0]), font=font)
     return cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
 
-# ==================== 【繞過 /media/ 的瀏覽器直出下載模組】 ====================
 def render_blob_download_button(zip_bytes, filename, label_text):
     b64_zip = base64.b64encode(zip_bytes).decode("utf-8")
     html_code = f"""
@@ -255,7 +249,7 @@ def render_blob_download_button(zip_bytes, filename, label_text):
     """
     components.html(html_code, height=70)
 
-# ==================== 【幾何與人因工程計分邏輯】 ====================
+# ======== 【計分邏輯】 ======
 def calculate_2d_angle(a, b, c):
     ba = np.array([a[0] - b[0], a[1] - b[1]], dtype=float)
     bc = np.array([c[0] - b[0], c[1] - b[1]], dtype=float)
@@ -286,9 +280,7 @@ def enhance_image_for_pose(bgr_img):
 
 
 
-# ==================== 【V11：分關節骨架品質檢查與密集時間重查】 ====================
-# 本區所有門檻是「需複核篩檢」，不是經實驗確認的精確度或人體解剖閾值。
-# 只有跨條件的強訊號／孤立錯位才標記「需人工複核」，不因正常動作幅度大而直接剔除。
+# ============= 【V11：分關節骨架品質檢查與密集時間重查】 ===========
 V11_QC_GUIDE = ("V11.2 骨架品質是工程性遮擋／定位錯誤篩檢，非量測準確率或遮擋的絕對判定。\n"
                 "RULA 系統分數若標為需人工複核，不能直接作為正式風險結論。\n"
                 "P2 跨鏡頭只提供可見度候選，不搬用未標定鏡頭的 2D 角度。\n"
@@ -738,7 +730,7 @@ def v11_qc_df(df):
         return pd.DataFrame(columns=['樣本編號','時間(秒)','評估側','品質狀態','品質原因'])
     return df[df['品質狀態']!='通過'].copy()
 
-# ==================== 【V6：Hand Landmarker 實驗；不混用 Pose/Hand world 原點】 ====================
+# ============= 【V6：Hand Landmarker】 ====================
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
     "hand_landmarker/float16/latest/hand_landmarker.task"
