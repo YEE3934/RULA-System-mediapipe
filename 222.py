@@ -1298,17 +1298,15 @@ def shared_neck_reviewed_score(source_row, side, neck_score, manual=None):
     return int(values[4]),str(values[5])
 
 
-def shared_neck_case_table(cases, decisions, side_decisions=None):
+def shared_neck_case_table(cases, decisions):
     rows=[]
     for sid,case in sorted((cases or {}).items()):
         chosen=(decisions or {}).get(int(sid))
-        excluded=all((side_decisions or {}).get(v113_key(sid,side))==V113_EXCLUDE
-                     for side in ('右手側','左手側'))
         rows.append({'樣本編號':sid,'系統狀態':case['狀態'],
-          '目前共用頸部分數':None if excluded else int(chosen) if chosen is not None else (
+          '目前共用頸部分數':int(chosen) if chosen is not None else (
               None if case['需要人工確認'] else int(case['選定共用頸部分數'])),
-          '是否仍需人工確認':bool(not excluded and case['需要人工確認'] and chosen is None),
-          '說明':('雙側已人工剔除' if excluded else '已人工確認頸部分數' if chosen is not None else case['選擇說明'])})
+          '是否仍需人工確認':bool(case['需要人工確認'] and chosen is None),
+          '說明':('已人工確認頸部分數' if chosen is not None else case['選擇說明'])})
     return pd.DataFrame(rows)
 
 # ==================== 【全 33 點生物力學渲染器 (全身雙側完整繪製 + 目標側高亮標註)】 ====================
@@ -2644,7 +2642,7 @@ def batch_recalculate_side(row, side, profile):
     return rec
 
 
-def batch_effective_frames(side_frames, profiles, confirmed, neck_decisions=None, side_decisions=None):
+def batch_effective_frames(side_frames, profiles, confirmed, neck_decisions=None):
     """Rebuild from immutable raw rows; redo dual-view common neck selection after modifiers."""
     frame_map={}; status={}; cases={}
     for side,df in side_frames.items():
@@ -2697,11 +2695,6 @@ def batch_effective_frames(side_frames, profiles, confirmed, neck_decisions=None
             for sid in sorted(set(right)&set(left)):
                 ri,li=right[sid],left[sid]
                 rr=r.loc[ri].to_dict();ll=l.loc[li].to_dict()
-                excluded_count=sum((side_decisions or {}).get(v113_key(sid,s))==V113_EXCLUDE
-                                   for s in ('右手側','左手側'))
-                # 已排除一側時，剩下的逐側評分沿用自己的頸分；已明確確認的共用頸分仍保留。
-                if excluded_count==1 and sid not in (neck_decisions or {}):
-                    continue
                 # Unknown conditions are not converted to false; leave these candidate rows pending.
                 if (status[('右手側',sid)].startswith('無法確認') or
                     status[('左手側',sid)].startswith('無法確認')):
@@ -2793,7 +2786,7 @@ def batch_all_photo_ids(side_frames,side):
 def batch_current_effective(session):
     return batch_effective_frames(batch_source_frames(session),
         session.get('batch_profiles',{}),session.get('batch_confirmed',set()),
-        session.get('shared_neck_decisions',{}),session.get('v113_review_decisions',{}))
+        session.get('shared_neck_decisions',{}))
 
 
 def batch_choose_all(side, ids):
@@ -2942,11 +2935,10 @@ def batch_photo_panel():
         st.dataframe(pd.DataFrame(statuses),hide_index=True,use_container_width=True)
     if cases:
         pending=[sid for sid,c in cases.items() if c['需要人工確認'] and sid not in st.session_state.get('shared_neck_decisions',{})]
-        if pending:st.warning(f'完成雙側補正後，有 {len(pending)} 張仍需確認共同頸部分數，可在「待確認照片」直接處理。')
+        if pending:st.warning(f'完成雙側補正後，有 {len(pending)} 張仍需確認共同頸部分數；請至「異常／人工覆核 → 頸部確認」。')
 
 # ==================== 【V11.3：品質提醒也能逐張確認／人工計分／剔除】 ====================
 V113_KEEP = '維持／確認使用自動評分'
-V113_PROFILE = '確認辨識設定並重新計分'
 V113_MANUAL = '改用人工重新評分'
 V113_EXCLUDE = '剔除此側樣本'
 V113_PENDING = '尚未確認'
@@ -2986,9 +2978,8 @@ def v113_record_status(sample, side, source_row, decisions, overrides, flagged_k
         return '人工評分已完成', int(override['人工Grand Score']), str(override['人工AL'])
     if source_row is None:
         return '辨識失敗／無原始分數', None, None
-    if decision in (V113_KEEP,V113_PROFILE):
-        status='已人工確認採用自動評分' if decision==V113_KEEP else '已依人工確認的辨識設定重新計分'
-        return status, int(source_row['右手 Grand Score' if side=='右手側' else '左手 Grand Score']), str(source_row['右手 AL' if side=='右手側' else '左手 AL'])
+    if decision == V113_KEEP:
+        return '已人工確認採用自動評分', int(source_row['右手 Grand Score' if side=='右手側' else '左手 Grand Score']), str(source_row['右手 AL' if side=='右手側' else '左手 AL'])
     if flagged and not is_notice:
         if (legacy or {}).get(key) == '已目視確認關鍵點／分數（僅紀錄）':
             return '已人工確認採用自動評分', int(source_row['右手 Grand Score' if side=='右手側' else '左手 Grand Score']), str(source_row['右手 AL' if side=='右手側' else '左手 AL'])
@@ -3024,12 +3015,10 @@ def v113_build_reviewed_data(side_frames, items, decisions, overrides, legacy=No
         neck_choice=(neck_decisions or {}).get(sid)
         for side in sides:
             original=sampled[side].get(sid)
-            decision=decisions.get(v113_key(sid,side))
-            manual=(overrides.get((side,sid)) or {}) if decision in (None,V113_MANUAL) else {}
             status,grand,al=v113_record_status(sid,side,original,decisions,overrides,flagged_keys,notice_keys,legacy)
             batch_state = (batch_status or {}).get((side,sid),'補正已確認')
-            if batch_state.startswith('無法確認') and grand is not None and not manual:
-                status,grand,al=('待釐清補正（'+batch_state.split('：',1)[-1]+'）',None,None)
+            if batch_state.startswith('無法確認') and grand is not None and (side,sid) not in overrides:
+                status,grand,al=('待釐清補正（請在異常／人工覆核選「有」或「沒有」）',None,None)
             elif batch_state == '補正已人工確認' and status in ('自動品質通過','一般提醒：預設保留自動評分'):
                 status='照片補正已人工確認／品質篩檢通過'
             elif batch_state == '採用分析前設定（尚未額外人工修改）' and status in ('自動品質通過','一般提醒：預設保留自動評分'):
@@ -3043,6 +3032,7 @@ def v113_build_reviewed_data(side_frames, items, decisions, overrides, legacy=No
                     # 不能只有 CSV 的採用頸部分數改了，Grand Score 卻保留單側舊值。
                     adopted_neck=(int(neck_choice) if neck_choice is not None
                                   else int(neck_case['選定共用頸部分數']))
+                    manual=overrides.get((side,sid))
                     try:
                         grand,al=shared_neck_reviewed_score(original,side,adopted_neck,manual)
                         if neck_choice is not None:
@@ -3051,21 +3041,6 @@ def v113_build_reviewed_data(side_frames, items, decisions, overrides, legacy=No
                             status='系統自動共用頸分／保留其他人工修改'
                     except (KeyError,TypeError,ValueError):
                         status,grand,al='頸部重新計分失敗，需人工檢查',None,None
-            if not neck_case:
-                adopted_neck=manual.get('人工頸部分數',original.get('頸部分數') if original is not None else None)
-                neck_state='單側評估'
-            elif neck_choice is not None:
-                adopted_neck=int(neck_choice)
-                neck_state='人工已確認'
-            elif neck_case['需要人工確認']:
-                adopted_neck=None
-                neck_state='待人工確認'
-            else:
-                adopted_neck=neck_case['選定共用頸部分數']
-                neck_state='系統自動共用'
-            if decision==V113_EXCLUDE:
-                adopted_neck=None
-                neck_state='本側已剔除'
             rows.append({
                 '樣本編號':sid,'評估側':side,
                 '原始Grand Score':(original.get('原始自動Grand Score',original.get('右手 Grand Score' if side=='右手側' else '左手 Grand Score')) if original is not None else None),
@@ -3074,8 +3049,8 @@ def v113_build_reviewed_data(side_frames, items, decisions, overrides, legacy=No
                 '照片補正狀態':batch_state,
                 '參考側影片時間(秒)':(original.get('參考側影片時間(秒)') if original is not None else None),
                 '作業條件設定來源':(original.get('作業條件設定來源','') if original is not None else ''),
-                '肌肉使用加分':manual.get('人工肌肉分數',original.get('肌肉使用加分') if original is not None else None),
-                '負重施力加分':manual.get('人工負重分數',original.get('負重施力加分') if original is not None else None),
+                '肌肉使用加分':(original.get('肌肉使用加分') if original is not None else None),
+                '負重施力加分':(original.get('負重施力加分') if original is not None else None),
                 '原始AL':(original.get('原始自動AL', original.get('右手 AL' if side=='右手側' else '左手 AL')) if original is not None else None),
                 '複核後Grand Score':grand, '複核後AL':al,
                 '結果狀態':status,'使用者選擇':decisions.get(v113_key(sid,side),'未額外指定'),
@@ -3086,7 +3061,10 @@ def v113_build_reviewed_data(side_frames, items, decisions, overrides, legacy=No
                 '外側工作採用來源':(original.get('外側工作採用來源','') if original is not None else '無有效資料'),
                 '外側工作自動判定':(original.get('外側工作判定狀態','') if original is not None else '無有效資料'),
                 '外側工作判定說明':(original.get('外側工作判定說明','') if original is not None else ''),
-                '採用頸部分數':adopted_neck,'頸部確認狀態':neck_state,
+                '採用頸部分數':(int(neck_choice) if neck_choice is not None else
+                       (neck_case['選定共用頸部分數'] if neck_case and not neck_case['需要人工確認']
+                        else (int(original.get('頸部分數')) if original is not None and neck_case is None and original.get('頸部分數') is not None else None))),
+                '頸部確認狀態':('待人工確認' if neck_case and neck_case['需要人工確認'] and neck_choice is None else ('人工已確認' if neck_choice is not None else ('系統自動共用' if neck_case else '單側評估'))),
             })
     review_df=pd.DataFrame(rows, columns=['樣本編號','評估側','頸部角度(°)','頸部角度計算來源','原始Grand Score','原始AL','複核後Grand Score','複核後AL','結果狀態','使用者選擇','是否納入可信統計','原始品質狀態','採用頸部分數','頸部確認狀態','照片補正狀態',
                   '參考側影片時間(秒)','作業條件設定來源','肌肉使用加分','負重施力加分','正面補正來源',
@@ -3353,7 +3331,7 @@ def v113_finalize_report_zip(original_zip, side_frames, review_items, decisions,
                 detailed.append(detail)
         write_unique('複核後結果/照片補正後部位評分.csv',pd.DataFrame(detailed).to_csv(index=False).encode('utf-8-sig'))
         if neck_cases:
-            write_unique('複核後結果/頸部分級確認.csv',shared_neck_case_table(neck_cases,neck_decisions,decisions).to_csv(index=False).encode('utf-8-sig'))
+            write_unique('複核後結果/頸部分級確認.csv',shared_neck_case_table(neck_cases,neck_decisions).to_csv(index=False).encode('utf-8-sig'))
             details=[]
             for sid,case in sorted(neck_cases.items()):
                 for score,scenario in case['各候選情境'].items():
@@ -3369,14 +3347,6 @@ def v113_finalize_report_zip(original_zip, side_frames, review_items, decisions,
         history=[{'樣本編號':x.get('樣本編號'), '評估側':x.get('評估側'),
                   '紀錄類型':x.get('紀錄類型','辨識失敗'), '原因':x.get('拒絕原因',''),
                   '使用者決定':decisions.get(v113_key(x['樣本編號'],x['評估側']),'尚未選擇')} for x in review_items]
-        recorded = {v113_key(x['樣本編號'], x['評估側']) for x in history}
-        for _, r in reviewed.iterrows():
-            k=v113_key(r['樣本編號'],r['評估側'])
-            decision=decisions.get(k)
-            if k not in recorded and decision in (V113_KEEP,V113_PROFILE,V113_MANUAL,V113_EXCLUDE):
-                history.append({'樣本編號':r['樣本編號'],'評估側':r['評估側'],
-                                '紀錄類型':'人工剔除' if decision==V113_EXCLUDE else '影格覆核',
-                                '原因':r['結果狀態'],'使用者決定':decision})
         write_unique('複核後結果/使用者複核紀錄.csv',pd.DataFrame(history,columns=['樣本編號','評估側','紀錄類型','原因','使用者決定']).to_csv(index=False).encode('utf-8-sig'))
         manual=pd.DataFrame(list(overrides.values())) if overrides else pd.DataFrame(columns=['樣本編號','評估側','人工Grand Score','人工AL'])
         write_unique('複核後結果/人工評分明細.csv',manual.to_csv(index=False).encode('utf-8-sig'))
@@ -3440,6 +3410,10 @@ def v113_finalize_report_zip(original_zip, side_frames, review_items, decisions,
 
 def v8_show_rejected_center():
     st.subheader('剔除樣本／骨架品質提醒：逐張查看與處置')
+    _,_,_cases_for_reject=batch_current_effective(st.session_state)
+    if any(x.get('需要人工確認') and sid not in st.session_state.get('shared_neck_decisions',{}) for sid,x in _cases_for_reject.items()):
+        with st.expander('需要頸部分級確認的影格（只修改頸部）',expanded=True):
+            shared_neck_review_panel('reject')
     st.caption('每筆都可點開原始照片與骨架照片；一般品質提醒預設保留自動分數，只有使用者認為不可靠時才改成人工評分或剔除。原始分析檔不會被覆蓋。')
     all_items=st.session_state.get('v8_rejected_rows',[])
     actionable,notices=v112_split_review_items(all_items)
@@ -3449,7 +3423,7 @@ def v8_show_rejected_center():
     a,b,c=st.columns(3)
     a.metric('原始待處理紀錄',len(actionable))
     b.metric('一般品質提醒（可選）',len(notices))
-    c.metric('使用者已決定處理',sum(v in (V113_MANUAL,V113_EXCLUDE,V113_KEEP,V113_PROFILE) for v in decisions.values()))
+    c.metric('使用者已決定處理',sum(v in (V113_MANUAL,V113_EXCLUDE,V113_KEEP) for v in decisions.values()))
     if not all_items:
         st.success('沒有剔除或品質提醒紀錄。')
         return
@@ -3508,18 +3482,16 @@ def v8_show_rejected_center():
             st.session_state.batch_profiles=updated
             st.session_state.batch_confirmed=completed
             st.rerun()
-    options=[V113_PENDING,V113_MANUAL,V113_EXCLUDE]
-    if original is not None and not _outside_block:
-        options.insert(1,V113_KEEP)
+    options=([V113_PENDING,V113_MANUAL,V113_EXCLUDE] if _outside_block else
+             [V113_KEEP,V113_MANUAL,V113_EXCLUDE] if (is_notice or original is not None)
+             else [V113_PENDING,V113_MANUAL,V113_EXCLUDE])
     stored=decisions.get(key, V113_PENDING if _outside_block else V113_KEEP if is_notice else V113_PENDING)
-    if stored==V113_PROFILE:
-        options=[*options,V113_PROFILE]
     if stored not in options:stored=options[0]
-    selected=st.selectbox('這筆樣本如何處理？',options,index=options.index(stored),key=f'v113_action_{key}_{stored}')
-    if selected!=stored:
+    selected=st.selectbox('這筆樣本如何處理？',options,index=options.index(stored),key=f'v113_action_{key}')
+    if selected!=decisions.get(key):
+        # Store even the default so the exported audit trail reflects the user's choice.
         decisions[key]=selected
-        st.rerun()
-    if selected in (V113_KEEP,V113_PROFILE):
+    if selected==V113_KEEP:
         _profile=batch_get_profile(original,side,st.session_state.get('batch_profiles',{}).get((side,sid),{})) if original is not None else {}
         if _profile.get('out_side','not_present') is None:
             impact=rula_outside_score_sensitivity(original,side,_profile)
@@ -4128,7 +4100,7 @@ def user_report_wrist(df, side):
 
 # ==================== 【Streamlit 網頁應用介面】 ====================
 st.set_page_config(page_title="RULA 智慧姿勢評估系統", layout="wide")
-UI_LAYOUT_BUILD = "INLINE_REVIEW_2026-11-30"  # 僅用於辨識介面版本，不改分析版本
+UI_LAYOUT_BUILD = "UI_REFRESH_2026-11-08"  # 僅用於辨識介面版本，不改分析版本
 # UI only: 介面風格與排版，不改關節角度／RULA 計分／有效性規則。
 st.markdown("""<style>
 .block-container{max-width:1440px;padding-top:1.4rem;padding-bottom:3rem}
@@ -4638,8 +4610,8 @@ elif page == 2:
     st.caption('頸部側彎、腕扭轉與腿足支撐等條件仍需依現場資料及個別影格確認。')
     with st.expander('辨識限制與人工覆核說明（詳細）',expanded=False):
         st.info('前臂向外側工作：以肩膀＋髖部及肘腕方向共同判斷；只有不確定且可能改變 RULA 分數者，才出現在「異常／人工覆核 → 待確認照片」。')
-        st.info('頸部側彎：舊自動判讀已有假陽性，因此沒有自動加分，也不要求在分析前整批勾選。若某張確實側彎，請在分析後的辨識設定或照片補正頁修改。')
-        st.info('軀幹側彎：有可靠正面影像時仍會以肩／髖中心線做候選自動判定；頸部側彎因原先誤判偏多，仍不採自動加分，初始為「沒有」，可在分析後的「辨識設定／照片補正」逐張更改。')
+        st.info('頸部側彎：舊自動判讀已有假陽性，因此沒有自動加分，也不要求在分析前整批勾選。若某張確實側彎，請在分析後的頸部確認或照片補正頁修改。')
+        st.info('軀幹側彎：有可靠正面影像時仍會以肩／髖中心線做候選自動判定；頸部側彎因原先誤判偏多，仍不採自動加分，初始為「沒有」，可在分析後的「異常／人工覆核 → 頸部確認／照片補正」逐張更改。')
         st.caption('手腕扭轉、腿足支撐與其他需現場確認的條件，不會宣稱由影片自動辨識。預設使用正常基礎姿勢（各 1 分）；若作業不符，請在分析後照片補正依實際影格修正。')
         if factory_mode:
             st.warning('未提供正面影片：正面補正無法自動判讀，初始採「沒有」的可修改假設；不是辨識確定沒有。請於照片補正檢查特殊姿勢。')
@@ -4750,8 +4722,6 @@ if page == 3 and st.button("啟動 RULA 分析", type="primary", use_container_w
         st.session_state.zip_bytes = None
         st.session_state.hand_review_images = {}
         st.session_state.v113_review_decisions = {}
-        st.session_state.anomaly_previous_decisions = {}
-        st.session_state.pop('pending_review_feedback',None)
         st.session_state.shared_neck_cases = {}
         st.session_state.shared_neck_decisions = {}
         st.session_state.v8_rejected_rows = []
@@ -5560,17 +5530,13 @@ def rula_pending_review_records(reviewed):
         sid = int(row['樣本編號'])
         side = str(row['評估側'])
         status = str(row.get('結果狀態',''))
-        if status == '人工剔除' or bool(row.get('是否納入可信統計',False)):
-            continue
         neck = str(row.get('頸部確認狀態',''))
         if neck == '待人工確認' or '待頸部局部人工確認' in status:
             cases[('頸部',sid)] = {'類型':'頸部','照片編號':sid,'評估側':'雙側共用',
                 '原因':'左右側頸部分級不一致，需要確認共同頸分'}
         elif status.startswith('待釐清補正') or str(row.get('照片補正狀態','')).startswith('無法確認'):
-            missing=str(row.get('照片補正狀態','')).removeprefix('無法確認：')
-            kind='前臂' if missing==BATCH_FIELDS['out_side'] else '辨識設定'
-            cases[(kind,side,sid)]={'類型':kind,'照片編號':sid,'評估側':side,
-                '原因':'請確認判定或選擇採用的評分：'+missing}
+            cases[('前臂',side,sid)]={'類型':'前臂','照片編號':sid,'評估側':side,
+                '原因':'前臂向外側工作有無會改變 RULA 分數，請選「有／沒有」'}
         elif status.startswith('待複核') or status.startswith('等待人工'):
             cases[('品質',side,sid)]={'類型':'品質','照片編號':sid,'評估側':side,
                 '原因':status}
@@ -5601,324 +5567,37 @@ def rula_show_sample_image(side, sample_id):
     return False
 
 
-def review_value(value):
-    if value == 'auto': return '沿用系統值'
-    if value is None: return '未判定'
-    if isinstance(value, (bool,np.bool_)): return '有' if value else '沒有'
-    return str(value)+' 分'
-
-
-def review_profile_fields(base, saved, prefix):
-    """同一組 17 個欄位用於辨識設定及待確認照片；由各自的表單提交。"""
-    fields = [(name,label,[True,False]) for name,label in BATCH_BOOL_FIELDS]
-    fields += [(name,label,list(range(lo,hi+1))) for name,label,lo,hi in BATCH_NUMBER_FIELDS]
-    for col,title in zip(st.columns([2,1,2]),('辨識項目','系統值','人工選擇')):
-        col.markdown('**'+title+'**')
-    revised={}
-    for field,label,values in fields:
-        cols=st.columns([2,1,2])
-        cols[0].write(label)
-        cols[1].write(review_value(base[field]))
-        options=['auto',*values,None]
-        old=saved.get(field,'auto')
-        choice=cols[2].selectbox(label,options,index=options.index(old),format_func=review_value,
-            label_visibility='collapsed',key=f'{prefix}_{field}_{old}')
-        if choice!='auto':
-            revised[field]=choice
-    return revised
-
-
-def review_score_fields(side):
-    p=side[:2]
-    return {'上臂':(p+'上臂分數',1,6),'前臂':(p+'前臂分數',1,3),
-            '手腕':(p+'手腕分數',1,4),'腕扭轉':(p+'手腕扭轉分數',1,2),
-            '頸部':('頸部分數',1,6),'軀幹':('軀幹分數',1,6),'腿部':('腿部分數',1,2),
-            '肌肉':('肌肉使用加分',0,1),'負重':('負重施力加分',0,3)}
-
-
-def pending_candidate_inputs(row, side, saved):
-    """還原這張原圖實際用來暫算的條件，只提供給使用者明確採用。"""
-    base=batch_base_profile(row,side)
-    used=batch_get_profile(row,side,saved)
-    choices={}
-    for field,value in used.items():
-        if value is not None: continue
-        default=base[field]
-        if default is None and field=='out_side':
-            text=str(row.get(side[:2]+'前臂向外側工作補正',''))
-            if text.startswith('是'): default=True
-            elif text.startswith('否') or '暫按 0' in text: default=False
-        if default is None: return None
-        choices[field]=default
-    return choices
-
-
-def pending_commit(session, sid, sides, decision, *, profiles=None, manual=None,
-                   neck=None, clear_neck=False):
-    """先建好整組變更再套用，雙側共用事件一次提交；不更動原始分析表。"""
-    changed=dict(session.get('v113_review_decisions',{}))
-    overrides=dict(session.get('v4_overrides',{}))
-    previous=dict(session.get('anomaly_previous_decisions',{}))
-    saved_profiles=session.get('batch_profiles',{})
-    confirmed=session.get('batch_confirmed',set())
-    necks=dict(session.get('shared_neck_decisions',{}))
-    if clear_neck: necks.pop(sid,None)
-    if neck is not None: necks[sid]=int(neck)
-    for side in sides:
-        key=(side,sid)
-        decision_key=v113_key(sid,side)
-        if decision==V113_EXCLUDE:
-            if changed.get(decision_key)!=V113_EXCLUDE:
-                previous[decision_key]=changed.get(decision_key)
-        else:
-            overrides.pop(key,None)
-            if manual is not None: overrides[key]=manual[side]
-            if profiles is not None and side in profiles:
-                saved_profiles,confirmed=batch_update_profiles(saved_profiles,confirmed,[key],{},action='reset')
-                saved_profiles,confirmed=batch_update_profiles(saved_profiles,confirmed,[key],profiles[side])
-        changed[decision_key]=decision
-    session.update({'v113_review_decisions':changed,'v4_overrides':overrides,
-                    'anomaly_previous_decisions':previous,'batch_profiles':saved_profiles,
-                    'batch_confirmed':confirmed,'shared_neck_decisions':necks})
-
-
 def rula_pending_photo_panel():
     reviewed,_=v113_current_reports()
     pending=rula_pending_review_records(reviewed)
     st.subheader('需要確認的照片')
-    message=st.session_state.pop('pending_review_feedback',None)
-    if message: st.success(message)
     if not pending:
-        st.info('目前沒有待確認的照片。')
+        st.success('目前沒有會阻擋正式分數的局部補正；骨架剔除與一般品質提醒請查看相鄰分頁。')
         return
-    st.caption(f'共有 {len(pending)} 個待確認項目。選取後可在這裡看分數、修改或剔除，也可以先保留待確認。')
+    st.warning(f'目前有 {len(pending)} 個待完成的局部確認。以下列出確切照片編號與評估側，直接選取就能修改。')
     table=pd.DataFrame(pending).rename(columns={'照片編號':'樣本編號'})
     st.dataframe(table[['樣本編號','評估側','類型','原因']],use_container_width=True,hide_index=True)
-    by_label={f"第 {x['照片編號']} 張｜{x['評估側']}｜{x['類型']}":x for x in pending}
-    selected=st.selectbox('選擇待確認照片',list(by_label),key='rula_pending_photo')
-    item=by_label[selected]
-    sid=int(item['照片編號'])
-    paired=item['評估側']=='雙側共用'
-    decisions=st.session_state.v113_review_decisions
-    sides=[s for s in (('右手側','左手側') if paired else (item['評估側'],))
-           if decisions.get(v113_key(sid,s))!=V113_EXCLUDE]
-    scope='、'.join(sides)
-    token=f"pending_{sid}_{item['評估側']}_{item['類型']}"
-    st.write(item['原因'])
-    sources=batch_source_frames(st.session_state)
-    raw={s:v113_get_sample_row(s,sid,sources) for s in sides}
-    review_items=[x for x in st.session_state.get('v8_rejected_rows',[])
-                  if int(x['樣本編號'])==sid and x.get('評估側') in sides]
-    review_times={x['評估側']:x.get('時間(秒)') for x in review_items}
-    profiles=st.session_state.batch_profiles
-    saved={s:profiles.get((s,sid),{}) for s in sides}
-    # 只為目前這個時間點預演。也保留另一側對共同頸分情境的影響。
-    sample_frames={s:df.loc[df['樣本編號']==sid] for s,df in sources.items()
-                   if isinstance(df,pd.DataFrame) and '樣本編號' in df}
-    preview_profiles=dict(profiles)
-    assumptions={}
-    for s in sides:
-        assumptions[s]=pending_candidate_inputs(raw[s],s,saved[s]) if raw[s] is not None else None
-        if assumptions[s]:
-            preview_profiles[(s,sid)]={**saved[s],**assumptions[s]}
-    frames,_,cases=batch_effective_frames(sample_frames,preview_profiles,st.session_state.batch_confirmed,
-        st.session_state.shared_neck_decisions,decisions)
-    rows={s:v113_get_sample_row(s,sid,frames) for s in sides}
-    case=cases.get(sid)
-    stored_neck=st.session_state.shared_neck_decisions.get(sid)
-    candidate_neck=(int(stored_neck if stored_neck is not None else case['選定共用頸部分數'])
-                    if case else None)
-    columns=st.columns(len(sides)) if paired else [st.container()]
-    summary=[]
-    for col,s in zip(columns,sides):
-        with col:
-            st.markdown(f'**第 {sid} 張・{s}**')
-            rula_show_sample_image(s,sid)
-            for warning in review_items:
-                if warning['評估側']==s and warning.get('拒絕原因'):
-                    st.caption('品質紀錄：'+str(warning['拒絕原因']))
-        row=rows[s]
-        if row is not None:
-            total,level=(shared_neck_reviewed_score(row,s,candidate_neck) if case else
-                         (row[s[:2]+' Grand Score'],row[s[:2]+' AL']))
-            parts={label:row.get(field) for label,(field,_,_) in review_score_fields(s).items()}
-            if case: parts['頸部']=candidate_neck
-            summary.append({'評估側':s,'系統候選總分':total,'行動等級':level,**parts})
-    if summary:
-        st.markdown('**目前系統計分與部位分數**')
-        st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True)
-    if case and case['需要人工確認']:
-        st.caption(f"左側頸部分數 {case['左側原頸部分數']}，右側 {case['右側原頸部分數']}。目前候選採用共同頸分 {candidate_neck}；兩側重算結果如上。")
-        st.dataframe(pd.DataFrame([{'共同頸分':n,**values} for n,values in case['各候選情境'].items()]),
-                     hide_index=True,use_container_width=True)
-    for s in sides:
-        if assumptions[s]:
-            flags='、'.join(f'{BATCH_FIELDS[k]}＝{review_value(v)}' for k,v in assumptions[s].items())
-            st.info(f'{s}有未判定項目。以上系統候選分依原始暫算條件「{flags}」計算，按採用才會確認這組值。')
-    base={s:batch_base_profile(row,s) for s,row in raw.items() if row is not None}
-    st.markdown('**這張照片如何處理？**')
-    action=st.radio('處理方式',['採用系統計分','人工修改後重新計分','剔除影格'],
-                    horizontal=True,key=token+'_action',label_visibility='collapsed')
-    edit_mode=(st.radio('人工修改方式',['修改辨識設定','直接輸入部位分數'],horizontal=True,
-                         key=token+'_mode') if action=='人工修改後重新計分' and len(base)==len(sides)
-               else '直接輸入部位分數')
-    edit_flags=action=='人工修改後重新計分' and edit_mode=='修改辨識設定'
-    if base and not edit_flags:
-        with st.expander('辨識設定與目前採用值',expanded=True):
-            details=[]
-            for field,label in BATCH_FIELDS.items():
-                detail={'辨識項目':label}
-                for s in base:
-                    detail[s+'系統值']=review_value(base[s][field])
-                    if saved[s]: detail[s+'目前設定']=review_value(saved[s].get(field,base[s][field]))
-                details.append(detail)
-            st.dataframe(pd.DataFrame(details),hide_index=True,use_container_width=True)
-    if action=='剔除影格':
-        if len(sides)==2:
-            selection=st.radio('剔除範圍',['左右兩側','只剔除右手側','只剔除左手側'],
-                horizontal=True,key=token+'_exclude_scope')
-            if selection!='左右兩側':
-                sides=[selection.removeprefix('只剔除')]
-                scope=sides[0]
-        st.caption(f'剔除範圍：第 {sid} 張的{scope}。原始影格與原始分數保留。')
-        if not st.button(f'剔除第 {sid} 張（{scope}）',key=token+'_exclude'): return
-        pending_commit(st.session_state,sid,sides,V113_EXCLUDE)
-        feedback=f'已剔除第 {sid} 張（{scope}），已從有效統計移除。'
-    elif action=='採用系統計分':
-        available=all(assumptions[s] is not None and rows[s] is not None for s in sides)
-        if not available: st.info('這筆缺少可採用的系統分數或暫算條件，可在本頁改用人工評分或剔除。')
-        if not st.button('確認採用畫面上的系統計分',disabled=not available,
-                         key=token+'_accept',type='primary'): return
-        updated={s:preview_profiles[(s,sid)] for s in sides if assumptions[s]}
-        pending_commit(st.session_state,sid,sides,V113_KEEP,profiles=updated,
-                       neck=candidate_neck if case and case['需要人工確認'] else None)
-        feedback=f'已採用第 {sid} 張（{scope}）的系統計分。'
-    else:
-        with st.form(token+'_manual_'+edit_mode):
-            changed={}; manual={}; chosen_neck=None
-            if case or paired:
-                options=([None]+list(range(1,7)) if edit_flags else list(range(1,7)))
-                index=0 if edit_flags else options.index(candidate_neck or 1)
-                chosen_neck=st.selectbox('左右側共用頸部分數',options,index=index,
-                    format_func=lambda n:'依修改後的頸部條件重算' if n is None else f'{n} 分',
-                    key=token+'_neck_'+edit_mode)
-                st.caption('共用頸分會套用到同一時間點的左右側；其餘部位依評估側計分。')
-            for s in sides:
-                st.markdown('**'+s+'**')
-                if edit_flags:
-                    changed[s]=review_profile_fields(base[s],saved[s],token+'_settings_'+s)
-                    continue
-                row=rows[s]
-                old=st.session_state.v4_overrides.get((s,sid),{})
-                entries={}
-                cols=st.columns(3)
-                for i,(label,(name,lo,hi)) in enumerate(review_score_fields(s).items()):
-                    if label=='頸部' and chosen_neck is not None:
-                        entries[label]=chosen_neck
-                        continue
-                    default=old.get('人工'+label+'分數',row.get(name,lo) if row is not None else lo)
-                    val=int(default) if pd.notna(default) else lo
-                    entries[label]=cols[i%3].number_input(label+'分數',min_value=lo,max_value=hi,
-                        value=max(lo,min(hi,val)),step=1,key=token+'_score_'+s+label)
-                manual[s]=entries
-            submitted=st.form_submit_button('儲存人工修改並重新計分',type='primary')
-        if not submitted: return
-        if edit_flags:
-            staged=dict(profiles)
-            staged.update({(s,sid):values for s,values in changed.items()})
-            _,status,new_cases=batch_effective_frames(sample_frames,staged,st.session_state.batch_confirmed,
-                st.session_state.shared_neck_decisions,decisions)
-            unresolved=[s+' '+status[(s,sid)] for s in sides if status[(s,sid)].startswith('無法確認')]
-            if unresolved:
-                st.warning('請指定會影響分數的項目：'+'；'.join(unresolved))
-                return
-            changed_neck=any(saved[s].get(k)!=changed[s].get(k) for s in sides
-                             for k in ('neck_side','neck_twisted','neck_extended'))
-            new_case=new_cases.get(sid)
-            if (paired and chosen_neck is None and new_case and new_case['需要人工確認']):
-                st.warning('兩個頸分仍會產生不同的行動等級，請在本表上方選定共用頸分並儲存。')
-                return
-            pending_commit(st.session_state,sid,sides,V113_PROFILE,profiles=changed,
-                           neck=chosen_neck,clear_neck=changed_neck)
-        else:
-            scores={s:v113_make_manual_score(sid,s,manual[s],raw[s],review_times.get(s)) for s in sides}
-            pending_commit(st.session_state,sid,sides,V113_MANUAL,manual=scores,neck=chosen_neck)
-        feedback=f'已儲存第 {sid} 張（{scope}）的人工修改並重新計分。'
-    latest,_=v113_current_reports()
-    closed=latest[(latest['樣本編號']==sid)&latest['評估側'].isin(sides)&latest['是否納入可信統計']]
-    scores='、'.join(f"{r['評估側']} {int(r['複核後Grand Score'])} 分（{r['複核後AL']}）" for _,r in closed.iterrows())
-    st.session_state.pending_review_feedback=feedback+scores
-    st.rerun()
-
-
-def result_recognition_settings():
-    st.subheader('辨識設定')
-    sources = {side: df for side, df in batch_source_frames(st.session_state).items()
-               if isinstance(df, pd.DataFrame) and not df.empty}
-    if not sources:
-        st.info('目前沒有可調整的有效影格。')
+    chosen=st.selectbox('選擇待確認照片',range(len(pending)),
+        format_func=lambda i:f"第 {pending[i]['照片編號']} 張｜{pending[i]['評估側']}｜{pending[i]['類型']}",
+        key='rula_pending_choose')
+    item=pending[chosen];sid=item['照片編號'];side=item['評估側']
+    st.caption('需要處理的原因：'+item['原因'])
+    if item['類型']=='頸部':
+        shared_neck_review_panel('rula_pending',selected_sample=sid)
         return
-    side = st.selectbox('評估側', list(sources), key='recognition_side')
-    rows = sources[side].set_index('樣本編號')
-    sid = int(st.selectbox('樣本編號', sorted(rows.index), key='recognition_sample_'+side))
-    key = (side, sid)
-    row = rows.loc[sid]
-    base = batch_base_profile(row, side)
-    profiles = st.session_state.batch_profiles
-    saved = profiles.get(key, {})
-    rula_show_sample_image(side, sid)
-    st.caption('每一列可沿用系統值，也可指定人工值。系統值包含影像判讀與分析前設定的作業條件。')
-    if key in st.session_state.v4_overrides:
-        st.info('這筆已有人工部位評分。套用新的辨識設定時，會改以這組設定重新計分。')
-    with st.form(f'recognition_{side}_{sid}'):
-        revised=review_profile_fields(base,saved,f'recognition_{side}_{sid}')
-        submit = st.form_submit_button('套用本側設定並重新計分', type='primary')
-    if submit:
-        if revised != saved or key in st.session_state.v4_overrides:
-            previous, confirmed = batch_update_profiles(profiles, st.session_state.batch_confirmed,
-                                                        [key], {}, action='reset')
-            if revised:
-                previous, confirmed = batch_update_profiles(previous, confirmed, [key], revised)
-            st.session_state.batch_profiles = previous
-            st.session_state.batch_confirmed = confirmed
-            st.session_state.v4_overrides.pop(key, None)
-            decisions = st.session_state.v113_review_decisions
-            decision_key = v113_key(sid, side)
-            if decisions.get(decision_key) == V113_MANUAL:
-                decisions[decision_key] = V113_KEEP
-            if any(saved.get(f,'auto') != revised.get(f,'auto') for f in ('neck_twisted','neck_side','neck_extended')):
-                st.session_state.get('shared_neck_decisions', {}).pop(sid, None)
+    rula_show_sample_image(side,sid)
+    if item['類型']=='前臂':
+        _option=st.radio('此側前臂是否向外側工作？', ['尚未決定','有','沒有'],
+                         horizontal=True,key=f'rula_pending_outside_{side}_{sid}')
+        if st.button('儲存並重新計算這張照片',disabled=_option=='尚未決定',
+                     type='primary',key=f'rula_pending_save_{side}_{sid}'):
+            _p,_c=batch_update_profiles(st.session_state.get('batch_profiles',{}),
+                st.session_state.get('batch_confirmed',set()),[(side,int(sid))],{'out_side':_option=='有'})
+            st.session_state.batch_profiles=_p
+            st.session_state.batch_confirmed=_c
             st.rerun()
-    reviewed, _ = v113_current_reports()
-    one = reviewed[(reviewed['樣本編號'] == sid) & (reviewed['評估側'] == side)]
-    st.dataframe(user_report_reviewed(one)[['原始總分','複核後總分','複核後行動等級','結果狀態']],
-                 hide_index=True, use_container_width=True)
-    _, _, cases = batch_current_effective(st.session_state)
-    if sid in cases and cases[sid]['需要人工確認']:
-        with st.expander('左右頸分可能改變行動等級：查看或指定共用分數'):
-            shared_neck_review_panel('recognition', selected_sample=sid)
-
-
-def result_angle_table():
-    st.subheader('各部位角度')
-    frames = {s: d for s, d in batch_source_frames(st.session_state).items()
-              if isinstance(d, pd.DataFrame) and not d.empty}
-    if not frames:
-        st.info('目前沒有可顯示的角度。')
-        return
-    side = st.selectbox('角度資料側別', list(frames), key='all_angles_side')
-    df = frames[side].sort_values('樣本編號')
-    pre = side[:2]
-    main = [pre+'上臂角度', pre+'前臂角度', pre+'手腕角度', '頸部角度', '軀幹角度']
-    ids = [k for k in ('樣本編號','時間(秒)') if k in df]
-    st.caption('逐影格顯示實際用於計分的角度（度）。空白表示沒有該量測值。')
-    st.dataframe(df[ids+[k for k in main+[pre+'手腕計分演算法'] if k in df]],
-                 use_container_width=True, hide_index=True)
-    with st.expander('全部角度明細（含其他估測方法與診斷角度）'):
-        fields = [k for k in df if any(t in k for t in ('角度','角差','(度)','(°)','原新差值','新舊手腕差異','2D與Hand2D差異','原角','候選角','2D/3D'))]
-        st.dataframe(df[ids+fields], use_container_width=True, hide_index=True)
-    with st.expander('手腕估測來源與影格對照'):
-        v6_show_hand_comparison()
+    else:
+        st.info('這是骨架或分數品質問題，請在下面的「異常／人工評分」或「剔除樣本」核對。')
 
 
 def v4_show_review_center():
@@ -5936,19 +5615,16 @@ def v4_show_review_center():
     tool = st.radio('目前審核功能', ['🚩 異常影格', '✍️ 人工重新計分', '📈 覆核時間軸'],
                     horizontal=True, key='v8_review_tool')
     if tool == '🚩 異常影格':
+        flagged = all_checked[all_checked["需要複核"]]
         c1, c2, c3 = st.columns(3)
-        decisions = st.session_state.v113_review_decisions
-        all_checked['使用狀態'] = ['已剔除' if decisions.get(v113_key(n,s)) == V113_EXCLUDE else '未剔除'
-                                    for n,s in zip(all_checked['樣本編號'], all_checked['評估側'])]
-        flagged = all_checked[all_checked['需要複核']]
-        c1.metric("已分析側別筆數", len(all_checked))
-        c2.metric("異常提示筆數", len(flagged))
+        c1.metric("有效評估筆數", len(all_checked))
+        c2.metric("待複核筆數", len(flagged))
         c3.metric("警示占比", f"{len(flagged) / len(all_checked):.1%}")
         st.caption("V4.1 採保守篩檢：只提示極端腕/肘角度、或前後相近但中央極端偏離的孤立尖峰。正常連續動作不因角度變化快而警示；原始 2D/3D 差異仍保留在 CSV。")
         if flagged.empty:
             st.success("沒有觸發目前的工程警示閾值；仍建議抽樣人工核對。")
         else:
-            st.dataframe(flagged[["評估側", "樣本編號", "時間(秒)", "最終最高分", "自動複核警示", "使用狀態"]], use_container_width=True, hide_index=True)
+            st.dataframe(flagged[["評估側", "樣本編號", "時間(秒)", "最終最高分", "自動複核警示"]], use_container_width=True, hide_index=True)
         side = st.selectbox("選擇要查看照片的評估側", list(available), key="v4_review_side")
         side_data = v4_mark_anomalies(available[side], side)
         only_flagged = st.checkbox("只列出有警示的影格", value=True, key="v4_only_flags")
@@ -5958,23 +5634,6 @@ def v4_show_review_center():
             chosen = st.selectbox("樣本編號", ids, key="v4_photo_id")
             found = side_data[side_data["樣本編號"] == chosen].iloc[0]
             st.write(f"{found['時間(秒)']} 秒 ｜ 原始 RULA {found['最終最高分']} ｜ {found['自動複核警示'] or '無警示'}")
-            decision_key = v113_key(chosen, side)
-            excluded = decisions.get(decision_key) == V113_EXCLUDE
-            prior = st.session_state.setdefault('anomaly_previous_decisions', {})
-            st.caption('警示僅供參考。剔除只作用於本影格的所選側，保留原圖與原始分數，可隨時恢復。')
-            if st.button(('恢復此側樣本' if excluded else '剔除此側樣本'), key=f'anomaly_toggle_{side}_{chosen}'):
-                if excluded:
-                    old = prior.pop(decision_key, None)
-                    if old == V113_MANUAL and (side,int(chosen)) not in st.session_state.v4_overrides:
-                        old = None
-                    if old is None:
-                        decisions.pop(decision_key, None)
-                    else:
-                        decisions[decision_key] = old
-                else:
-                    prior[decision_key] = decisions.get(decision_key)
-                    decisions[decision_key] = V113_EXCLUDE
-                st.rerun()
             images = (st.session_state.display_right_b64 if side == "右手側" else st.session_state.display_left_b64) if both else st.session_state.display_images_b64
             import re
             photo_found = False
@@ -6035,9 +5694,11 @@ def v4_show_review_center():
         series = available[side].sort_values("時間(秒)").copy()
         prefix = "右手" if side == "右手側" else "左手"
         series["原始RULA"] = pd.to_numeric(series.get('原始自動Grand Score', series[f"{prefix} Grand Score"]), errors="coerce")
-        reviewed, _ = v113_current_reports()
-        by_sample = reviewed[reviewed['評估側'] == side].set_index('樣本編號')['複核後Grand Score']
-        series['修正後RULA'] = series['樣本編號'].map(by_sample)
+        series["修正後RULA"] = pd.to_numeric(series[f"{prefix} Grand Score"],errors="coerce")
+        for idx, row in series.iterrows():
+            edit = st.session_state.v4_overrides.get((side, int(row["樣本編號"])))
+            if edit:
+                series.loc[idx, "修正後RULA"] = edit["人工Grand Score"]
         chart = series[["時間(秒)", "原始RULA", "修正後RULA"]].set_index("時間(秒)")
         st.line_chart(chart, y_label="RULA 分數（1～7）", x_label="影片時間（秒）")
         st.dataframe(series[["樣本編號", "時間(秒)", "原始RULA", "修正後RULA"]], use_container_width=True, hide_index=True)
@@ -6090,14 +5751,16 @@ if st.session_state.v9_screen == 'results':
         df_show = st.session_state.df_records
         st.subheader('分析結果')
         st.caption('查看影格、分數與風險圖表；需要時再前往品質覆核或匯出。')
+        _, _, dynamic_neck_cases = batch_current_effective(st.session_state)
+        pending_neck = [sid for sid,item in dynamic_neck_cases.items()
+                        if item.get('需要人工確認') and sid not in st.session_state.get('shared_neck_decisions',{})]
+        _, batch_states, _ = batch_current_effective(st.session_state)
+        batch_unknown = sum(x.startswith('無法確認') for x in batch_states.values())
         reviewed, reviewed_combined = v113_current_reports()
-        pending_items=rula_pending_review_records(reviewed)
-        pending_neck=[x for x in pending_items if x['類型']=='頸部']
         _accepted_side = (int(reviewed['是否納入可信統計'].fillna(False).sum())
                           if isinstance(reviewed,pd.DataFrame) and not reviewed.empty
                           and '是否納入可信統計' in reviewed.columns else 0)
-        _quality_keys = {v113_key(x['樣本編號'],x['評估側']) for x in st.session_state.get('v8_rejected_rows',[])}
-        _excluded_count = len(_quality_keys | {k for k,v in st.session_state.v113_review_decisions.items() if v == V113_EXCLUDE})
+        _excluded_count = len(st.session_state.get('v8_rejected_rows',[]))
         if mode_now == '左右側同步計算':
             _dual_valid = (reviewed_combined['雙側結果狀態'].eq('完整雙側有效')
                            if not reviewed_combined.empty else pd.Series(dtype='bool'))
@@ -6112,20 +5775,22 @@ if st.session_state.v9_screen == 'results':
         _stat_cols[0].metric('抽樣數（設定）', st.session_state.get('v8_values',{}).get('num_samples','—'))
         _stat_cols[1].metric('可信側別評分', _accepted_side)
         _stat_cols[2].metric('排除／品質紀錄', _excluded_count)
-        _stat_cols[3].metric('待確認項目', len(pending_items))
+        _stat_cols[3].metric('待確認補正', batch_unknown)
         _stat_cols[4].metric('平均 Grand Score', f'{effective.mean():.2f}' if not effective.empty else '—')
         _stat_cols[5].metric('最高 Grand Score', int(effective.max()) if not effective.empty else '—')
         _attention = []
-        if pending_items:
-            _attention.append(f'{len(pending_items)} 個項目可在「品質與人工覆核 → 待確認照片」直接處理')
+        if batch_unknown:
+            _attention.append(f'{batch_unknown} 筆補正可能影響總分')
+        if pending_neck:
+            _attention.append(f'{len(pending_neck)} 筆頸部姿勢需確認')
         if not st.session_state.get('v8_values',{}).get('work_conditions_verified',False):
             _attention.append('現場肌肉使用／負重尚未核對')
         if _attention:
-            st.warning('待確認：'+'；'.join(_attention)+'。')
+            st.warning('待確認：'+'；'.join(_attention)+'。可至「品質與人工覆核」處理，未確認者依原有規則不列入可信統計。')
         (tab_overview, tab_gallery, tab_review, tab_rejected,
-         tab_reports, tab_settings) = st.tabs([
+         tab_reports) = st.tabs([
             '分析總覽', '逐影格檢視', '品質與人工覆核',
-            '排除紀錄', '報表與下載', '辨識設定',
+            '排除紀錄', '報表與下載',
         ], key='v9_result_tabs', on_change='rerun')
         if tab_overview.open:
             with tab_overview:
@@ -6256,29 +5921,26 @@ if st.session_state.v9_screen == 'results':
                         else:
                             st.caption('需要檢查單筆角度、補正或原始數據，請至「逐影格檢視」或「報表與下載」。')
                 st.caption('本頁僅重新編排已產生的評分與品質資訊，未更動原始 RULA 計算方式。')
-        if tab_settings.open:
-            with tab_settings:result_recognition_settings()
         if tab_review.open:
             with tab_review:
-                review_pending, review_photos, review_angles, review_other = st.tabs([
-                    '📌 待確認照片', '✅ 照片補正',
+                review_pending, review_photos, review_neck, review_angles, review_other = st.tabs([
+                    '📌 待確認照片', '✅ 照片補正', '🧠 頸部確認',
                     '📐 角度檢視', '🚩 異常／人工評分',
                 ],key='rula_nested_review_tabs',on_change='rerun')
                 if review_pending.open:
                     with review_pending:rula_pending_photo_panel()
                 if review_photos.open:
                     with review_photos:batch_photo_panel()
+                if review_neck.open:
+                    with review_neck:v8_show_neck_center()
                 if review_angles.open:
-                    with review_angles:result_angle_table()
+                    with review_angles:
+                        st.caption('手腕角度採 Hand 2D 優先、Pose 2D 備援。頸部角度與共用分數請至「頸部確認」。')
+                        v6_show_hand_comparison()
                 if review_other.open:
                     with review_other:v4_show_review_center()
         if tab_rejected.open:
             with tab_rejected:
-                removed = reviewed[reviewed['結果狀態'].eq('人工剔除')] if not reviewed.empty else reviewed
-                if not removed.empty:
-                    st.markdown('**人工剔除的側別樣本**')
-                    st.dataframe(removed[['樣本編號','評估側','結果狀態']], hide_index=True, use_container_width=True)
-                    st.caption('可在原審核頁恢復；異常影格頁可取消「只列出有警示的影格」查看全部。')
                 v8_show_rejected_center()
         if tab_gallery.open:
             with tab_gallery:
