@@ -2935,7 +2935,7 @@ def batch_photo_panel():
         st.dataframe(pd.DataFrame(statuses),hide_index=True,use_container_width=True)
     if cases:
         pending=[sid for sid,c in cases.items() if c['需要人工確認'] and sid not in st.session_state.get('shared_neck_decisions',{})]
-        if pending:st.warning(f'完成雙側補正後，有 {len(pending)} 張仍需確認共同頸部分數；請至「異常／人工覆核 → 頸部確認」。')
+        if pending:st.warning(f'完成雙側補正後，有 {len(pending)} 張仍需確認共同頸部分數；請至「辨識設定」查看該影格。')
 
 # ==================== 【V11.3：品質提醒也能逐張確認／人工計分／剔除】 ====================
 V113_KEEP = '維持／確認使用自動評分'
@@ -3347,6 +3347,11 @@ def v113_finalize_report_zip(original_zip, side_frames, review_items, decisions,
         history=[{'樣本編號':x.get('樣本編號'), '評估側':x.get('評估側'),
                   '紀錄類型':x.get('紀錄類型','辨識失敗'), '原因':x.get('拒絕原因',''),
                   '使用者決定':decisions.get(v113_key(x['樣本編號'],x['評估側']),'尚未選擇')} for x in review_items]
+        recorded = {v113_key(x['樣本編號'], x['評估側']) for x in history}
+        for _, r in reviewed.iterrows():
+            if r['結果狀態'] == '人工剔除' and v113_key(r['樣本編號'],r['評估側']) not in recorded:
+                history.append({'樣本編號':r['樣本編號'],'評估側':r['評估側'],'紀錄類型':'人工剔除',
+                                '原因':'使用者選擇排除此側樣本','使用者決定':V113_EXCLUDE})
         write_unique('複核後結果/使用者複核紀錄.csv',pd.DataFrame(history,columns=['樣本編號','評估側','紀錄類型','原因','使用者決定']).to_csv(index=False).encode('utf-8-sig'))
         manual=pd.DataFrame(list(overrides.values())) if overrides else pd.DataFrame(columns=['樣本編號','評估側','人工Grand Score','人工AL'])
         write_unique('複核後結果/人工評分明細.csv',manual.to_csv(index=False).encode('utf-8-sig'))
@@ -3410,10 +3415,6 @@ def v113_finalize_report_zip(original_zip, side_frames, review_items, decisions,
 
 def v8_show_rejected_center():
     st.subheader('剔除樣本／骨架品質提醒：逐張查看與處置')
-    _,_,_cases_for_reject=batch_current_effective(st.session_state)
-    if any(x.get('需要人工確認') and sid not in st.session_state.get('shared_neck_decisions',{}) for sid,x in _cases_for_reject.items()):
-        with st.expander('需要頸部分級確認的影格（只修改頸部）',expanded=True):
-            shared_neck_review_panel('reject')
     st.caption('每筆都可點開原始照片與骨架照片；一般品質提醒預設保留自動分數，只有使用者認為不可靠時才改成人工評分或剔除。原始分析檔不會被覆蓋。')
     all_items=st.session_state.get('v8_rejected_rows',[])
     actionable,notices=v112_split_review_items(all_items)
@@ -4610,8 +4611,8 @@ elif page == 2:
     st.caption('頸部側彎、腕扭轉與腿足支撐等條件仍需依現場資料及個別影格確認。')
     with st.expander('辨識限制與人工覆核說明（詳細）',expanded=False):
         st.info('前臂向外側工作：以肩膀＋髖部及肘腕方向共同判斷；只有不確定且可能改變 RULA 分數者，才出現在「異常／人工覆核 → 待確認照片」。')
-        st.info('頸部側彎：舊自動判讀已有假陽性，因此沒有自動加分，也不要求在分析前整批勾選。若某張確實側彎，請在分析後的頸部確認或照片補正頁修改。')
-        st.info('軀幹側彎：有可靠正面影像時仍會以肩／髖中心線做候選自動判定；頸部側彎因原先誤判偏多，仍不採自動加分，初始為「沒有」，可在分析後的「異常／人工覆核 → 頸部確認／照片補正」逐張更改。')
+        st.info('頸部側彎：舊自動判讀已有假陽性，因此沒有自動加分，也不要求在分析前整批勾選。若某張確實側彎，請在分析後的辨識設定或照片補正頁修改。')
+        st.info('軀幹側彎：有可靠正面影像時仍會以肩／髖中心線做候選自動判定；頸部側彎因原先誤判偏多，仍不採自動加分，初始為「沒有」，可在分析後的「辨識設定／照片補正」逐張更改。')
         st.caption('手腕扭轉、腿足支撐與其他需現場確認的條件，不會宣稱由影片自動辨識。預設使用正常基礎姿勢（各 1 分）；若作業不符，請在分析後照片補正依實際影格修正。')
         if factory_mode:
             st.warning('未提供正面影片：正面補正無法自動判讀，初始採「沒有」的可修改假設；不是辨識確定沒有。請於照片補正檢查特殊姿勢。')
@@ -4722,6 +4723,7 @@ if page == 3 and st.button("啟動 RULA 分析", type="primary", use_container_w
         st.session_state.zip_bytes = None
         st.session_state.hand_review_images = {}
         st.session_state.v113_review_decisions = {}
+        st.session_state.anomaly_previous_decisions = {}
         st.session_state.shared_neck_cases = {}
         st.session_state.shared_neck_decisions = {}
         st.session_state.v8_rejected_rows = []
@@ -5530,6 +5532,8 @@ def rula_pending_review_records(reviewed):
         sid = int(row['樣本編號'])
         side = str(row['評估側'])
         status = str(row.get('結果狀態',''))
+        if status == '人工剔除':
+            continue
         neck = str(row.get('頸部確認狀態',''))
         if neck == '待人工確認' or '待頸部局部人工確認' in status:
             cases[('頸部',sid)] = {'類型':'頸部','照片編號':sid,'評估側':'雙側共用',
@@ -5583,7 +5587,7 @@ def rula_pending_photo_panel():
     item=pending[chosen];sid=item['照片編號'];side=item['評估側']
     st.caption('需要處理的原因：'+item['原因'])
     if item['類型']=='頸部':
-        shared_neck_review_panel('rula_pending',selected_sample=sid)
+        st.info(f'如需處理，請至結果的「辨識設定」選取樣本 {sid}，查看兩側候選分數。')
         return
     rula_show_sample_image(side,sid)
     if item['類型']=='前臂':
@@ -5598,6 +5602,96 @@ def rula_pending_photo_panel():
             st.rerun()
     else:
         st.info('這是骨架或分數品質問題，請在下面的「異常／人工評分」或「剔除樣本」核對。')
+
+
+def result_recognition_settings():
+    st.subheader('辨識設定')
+    sources = {side: df for side, df in batch_source_frames(st.session_state).items()
+               if isinstance(df, pd.DataFrame) and not df.empty}
+    if not sources:
+        st.info('目前沒有可調整的有效影格。')
+        return
+    side = st.selectbox('評估側', list(sources), key='recognition_side')
+    rows = sources[side].set_index('樣本編號')
+    sid = int(st.selectbox('樣本編號', sorted(rows.index), key='recognition_sample_'+side))
+    key = (side, sid)
+    row = rows.loc[sid]
+    base = batch_base_profile(row, side)
+    profiles = st.session_state.batch_profiles
+    saved = profiles.get(key, {})
+    rula_show_sample_image(side, sid)
+    st.caption('每一列可沿用系統值，也可指定人工值。系統值包含影像判讀與分析前設定的作業條件。')
+    if key in st.session_state.v4_overrides:
+        st.info('這筆已有人工部位評分。套用新的辨識設定時，會改以這組設定重新計分。')
+    def display(value):
+        if value == 'auto': return '沿用系統值'
+        if value is None: return '未判定'
+        if isinstance(value, bool): return '有' if value else '沒有'
+        return str(value)+' 分'
+    fields = [(name, label, [True, False]) for name, label in BATCH_BOOL_FIELDS]
+    fields += [(name, label, list(range(lo, hi+1))) for name, label, lo, hi in BATCH_NUMBER_FIELDS]
+    revised = {}
+    with st.form(f'recognition_{side}_{sid}'):
+        headers = st.columns([2, 1, 2])
+        for col, title in zip(headers, ('評分項目', '系統值', '人工選擇')):
+            col.markdown('**'+title+'**')
+        for field, label, values in fields:
+            cols = st.columns([2, 1, 2])
+            cols[0].write(label)
+            cols[1].write(display(base[field]))
+            options = ['auto', *values, None]
+            choice = cols[2].selectbox(label, options, index=options.index(saved.get(field, 'auto')),
+                format_func=display, label_visibility='collapsed',
+                key=f'recognition_{side}_{sid}_{field}_{saved.get(field, "auto")}')
+            if choice != 'auto':
+                revised[field] = choice
+        submit = st.form_submit_button('套用本側設定並重新計分', type='primary')
+    if submit:
+        if revised != saved or key in st.session_state.v4_overrides:
+            previous, confirmed = batch_update_profiles(profiles, st.session_state.batch_confirmed,
+                                                        [key], {}, action='reset')
+            if revised:
+                previous, confirmed = batch_update_profiles(previous, confirmed, [key], revised)
+            st.session_state.batch_profiles = previous
+            st.session_state.batch_confirmed = confirmed
+            st.session_state.v4_overrides.pop(key, None)
+            decisions = st.session_state.v113_review_decisions
+            decision_key = v113_key(sid, side)
+            if decisions.get(decision_key) == V113_MANUAL:
+                decisions[decision_key] = V113_KEEP
+            if any(saved.get(f,'auto') != revised.get(f,'auto') for f in ('neck_twisted','neck_side','neck_extended')):
+                st.session_state.get('shared_neck_decisions', {}).pop(sid, None)
+            st.rerun()
+    reviewed, _ = v113_current_reports()
+    one = reviewed[(reviewed['樣本編號'] == sid) & (reviewed['評估側'] == side)]
+    st.dataframe(user_report_reviewed(one)[['原始總分','複核後總分','複核後行動等級','結果狀態']],
+                 hide_index=True, use_container_width=True)
+    _, _, cases = batch_current_effective(st.session_state)
+    if sid in cases and cases[sid]['需要人工確認']:
+        with st.expander('左右頸分可能改變行動等級：查看或指定共用分數'):
+            shared_neck_review_panel('recognition', selected_sample=sid)
+
+
+def result_angle_table():
+    st.subheader('各部位角度')
+    frames = {s: d for s, d in batch_source_frames(st.session_state).items()
+              if isinstance(d, pd.DataFrame) and not d.empty}
+    if not frames:
+        st.info('目前沒有可顯示的角度。')
+        return
+    side = st.selectbox('角度資料側別', list(frames), key='all_angles_side')
+    df = frames[side].sort_values('樣本編號')
+    pre = side[:2]
+    main = [pre+'上臂角度', pre+'前臂角度', pre+'手腕角度', '頸部角度', '軀幹角度']
+    ids = [k for k in ('樣本編號','時間(秒)') if k in df]
+    st.caption('逐影格顯示實際用於計分的角度（度）。空白表示沒有該量測值。')
+    st.dataframe(df[ids+[k for k in main+[pre+'手腕計分演算法'] if k in df]],
+                 use_container_width=True, hide_index=True)
+    with st.expander('全部角度明細（含其他估測方法與診斷角度）'):
+        fields = [k for k in df if any(t in k for t in ('角度','角差','(度)','(°)','原新差值','新舊手腕差異','2D與Hand2D差異','原角','候選角','2D/3D'))]
+        st.dataframe(df[ids+fields], use_container_width=True, hide_index=True)
+    with st.expander('手腕估測來源與影格對照'):
+        v6_show_hand_comparison()
 
 
 def v4_show_review_center():
@@ -5615,16 +5709,19 @@ def v4_show_review_center():
     tool = st.radio('目前審核功能', ['🚩 異常影格', '✍️ 人工重新計分', '📈 覆核時間軸'],
                     horizontal=True, key='v8_review_tool')
     if tool == '🚩 異常影格':
-        flagged = all_checked[all_checked["需要複核"]]
         c1, c2, c3 = st.columns(3)
-        c1.metric("有效評估筆數", len(all_checked))
-        c2.metric("待複核筆數", len(flagged))
+        decisions = st.session_state.v113_review_decisions
+        all_checked['使用狀態'] = ['已剔除' if decisions.get(v113_key(n,s)) == V113_EXCLUDE else '未剔除'
+                                    for n,s in zip(all_checked['樣本編號'], all_checked['評估側'])]
+        flagged = all_checked[all_checked['需要複核']]
+        c1.metric("已分析側別筆數", len(all_checked))
+        c2.metric("異常提示筆數", len(flagged))
         c3.metric("警示占比", f"{len(flagged) / len(all_checked):.1%}")
         st.caption("V4.1 採保守篩檢：只提示極端腕/肘角度、或前後相近但中央極端偏離的孤立尖峰。正常連續動作不因角度變化快而警示；原始 2D/3D 差異仍保留在 CSV。")
         if flagged.empty:
             st.success("沒有觸發目前的工程警示閾值；仍建議抽樣人工核對。")
         else:
-            st.dataframe(flagged[["評估側", "樣本編號", "時間(秒)", "最終最高分", "自動複核警示"]], use_container_width=True, hide_index=True)
+            st.dataframe(flagged[["評估側", "樣本編號", "時間(秒)", "最終最高分", "自動複核警示", "使用狀態"]], use_container_width=True, hide_index=True)
         side = st.selectbox("選擇要查看照片的評估側", list(available), key="v4_review_side")
         side_data = v4_mark_anomalies(available[side], side)
         only_flagged = st.checkbox("只列出有警示的影格", value=True, key="v4_only_flags")
@@ -5634,6 +5731,23 @@ def v4_show_review_center():
             chosen = st.selectbox("樣本編號", ids, key="v4_photo_id")
             found = side_data[side_data["樣本編號"] == chosen].iloc[0]
             st.write(f"{found['時間(秒)']} 秒 ｜ 原始 RULA {found['最終最高分']} ｜ {found['自動複核警示'] or '無警示'}")
+            decision_key = v113_key(chosen, side)
+            excluded = decisions.get(decision_key) == V113_EXCLUDE
+            prior = st.session_state.setdefault('anomaly_previous_decisions', {})
+            st.caption('警示僅供參考。剔除只作用於本影格的所選側，保留原圖與原始分數，可隨時恢復。')
+            if st.button(('恢復此側樣本' if excluded else '剔除此側樣本'), key=f'anomaly_toggle_{side}_{chosen}'):
+                if excluded:
+                    old = prior.pop(decision_key, None)
+                    if old == V113_MANUAL and (side,int(chosen)) not in st.session_state.v4_overrides:
+                        old = None
+                    if old is None:
+                        decisions.pop(decision_key, None)
+                    else:
+                        decisions[decision_key] = old
+                else:
+                    prior[decision_key] = decisions.get(decision_key)
+                    decisions[decision_key] = V113_EXCLUDE
+                st.rerun()
             images = (st.session_state.display_right_b64 if side == "右手側" else st.session_state.display_left_b64) if both else st.session_state.display_images_b64
             import re
             photo_found = False
@@ -5694,11 +5808,9 @@ def v4_show_review_center():
         series = available[side].sort_values("時間(秒)").copy()
         prefix = "右手" if side == "右手側" else "左手"
         series["原始RULA"] = pd.to_numeric(series.get('原始自動Grand Score', series[f"{prefix} Grand Score"]), errors="coerce")
-        series["修正後RULA"] = pd.to_numeric(series[f"{prefix} Grand Score"],errors="coerce")
-        for idx, row in series.iterrows():
-            edit = st.session_state.v4_overrides.get((side, int(row["樣本編號"])))
-            if edit:
-                series.loc[idx, "修正後RULA"] = edit["人工Grand Score"]
+        reviewed, _ = v113_current_reports()
+        by_sample = reviewed[reviewed['評估側'] == side].set_index('樣本編號')['複核後Grand Score']
+        series['修正後RULA'] = series['樣本編號'].map(by_sample)
         chart = series[["時間(秒)", "原始RULA", "修正後RULA"]].set_index("時間(秒)")
         st.line_chart(chart, y_label="RULA 分數（1～7）", x_label="影片時間（秒）")
         st.dataframe(series[["樣本編號", "時間(秒)", "原始RULA", "修正後RULA"]], use_container_width=True, hide_index=True)
@@ -5760,7 +5872,8 @@ if st.session_state.v9_screen == 'results':
         _accepted_side = (int(reviewed['是否納入可信統計'].fillna(False).sum())
                           if isinstance(reviewed,pd.DataFrame) and not reviewed.empty
                           and '是否納入可信統計' in reviewed.columns else 0)
-        _excluded_count = len(st.session_state.get('v8_rejected_rows',[]))
+        _quality_keys = {v113_key(x['樣本編號'],x['評估側']) for x in st.session_state.get('v8_rejected_rows',[])}
+        _excluded_count = len(_quality_keys | {k for k,v in st.session_state.v113_review_decisions.items() if v == V113_EXCLUDE})
         if mode_now == '左右側同步計算':
             _dual_valid = (reviewed_combined['雙側結果狀態'].eq('完整雙側有效')
                            if not reviewed_combined.empty else pd.Series(dtype='bool'))
@@ -5788,9 +5901,9 @@ if st.session_state.v9_screen == 'results':
         if _attention:
             st.warning('待確認：'+'；'.join(_attention)+'。可至「品質與人工覆核」處理，未確認者依原有規則不列入可信統計。')
         (tab_overview, tab_gallery, tab_review, tab_rejected,
-         tab_reports) = st.tabs([
+         tab_reports, tab_settings) = st.tabs([
             '分析總覽', '逐影格檢視', '品質與人工覆核',
-            '排除紀錄', '報表與下載',
+            '排除紀錄', '報表與下載', '辨識設定',
         ], key='v9_result_tabs', on_change='rerun')
         if tab_overview.open:
             with tab_overview:
@@ -5921,26 +6034,29 @@ if st.session_state.v9_screen == 'results':
                         else:
                             st.caption('需要檢查單筆角度、補正或原始數據，請至「逐影格檢視」或「報表與下載」。')
                 st.caption('本頁僅重新編排已產生的評分與品質資訊，未更動原始 RULA 計算方式。')
+        if tab_settings.open:
+            with tab_settings:result_recognition_settings()
         if tab_review.open:
             with tab_review:
-                review_pending, review_photos, review_neck, review_angles, review_other = st.tabs([
-                    '📌 待確認照片', '✅ 照片補正', '🧠 頸部確認',
+                review_pending, review_photos, review_angles, review_other = st.tabs([
+                    '📌 待確認照片', '✅ 照片補正',
                     '📐 角度檢視', '🚩 異常／人工評分',
                 ],key='rula_nested_review_tabs',on_change='rerun')
                 if review_pending.open:
                     with review_pending:rula_pending_photo_panel()
                 if review_photos.open:
                     with review_photos:batch_photo_panel()
-                if review_neck.open:
-                    with review_neck:v8_show_neck_center()
                 if review_angles.open:
-                    with review_angles:
-                        st.caption('手腕角度採 Hand 2D 優先、Pose 2D 備援。頸部角度與共用分數請至「頸部確認」。')
-                        v6_show_hand_comparison()
+                    with review_angles:result_angle_table()
                 if review_other.open:
                     with review_other:v4_show_review_center()
         if tab_rejected.open:
             with tab_rejected:
+                removed = reviewed[reviewed['結果狀態'].eq('人工剔除')] if not reviewed.empty else reviewed
+                if not removed.empty:
+                    st.markdown('**人工剔除的側別樣本**')
+                    st.dataframe(removed[['樣本編號','評估側','結果狀態']], hide_index=True, use_container_width=True)
+                    st.caption('可在原審核頁恢復；異常影格頁可取消「只列出有警示的影格」查看全部。')
                 v8_show_rejected_center()
         if tab_gallery.open:
             with tab_gallery:
